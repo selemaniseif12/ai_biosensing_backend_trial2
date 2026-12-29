@@ -1,10 +1,10 @@
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
-import numpy as np
+import os
+import math
 
-# Import V2 + V6 routers (new versions)
-from app.routers.classify_router import classify_v2
-from app.routers.ml_multiclassify_router import ml_multiclassify_v6
+# Import V2 + V6 classification functions
+from app.routers.ml_multiclassify_router import classify_v2, classify_v6
 
 # Token + DB imports
 from app.database import get_db
@@ -12,30 +12,37 @@ from app.utils.token_utils import is_token_active
 
 router = APIRouter(tags=["ML Compare"])
 
+
 # ---------------------------------------------------------
 # REQUIRE V6 TOKEN
 # ---------------------------------------------------------
+# Database token type is "ml_v6", not "v6".
 def require_v6_token(token: str, db: Session = Depends(get_db)):
-    if is_token_active(db, token, "v6"):
+    if is_token_active(db, token, "ml_v6"):
         return True
-    raise HTTPException(status_code=403, detail="V6 token required")
+
+    raise HTTPException(
+        status_code=403,
+        detail="V6 token required or token is inactive/expired."
+    )
+
 
 # ---------------------------------------------------------
-# VIRUS NAMES + MASSES (same dictionaries used in V2/V6 routers)
+# VIRUS NAMES (100-VIRUS MODEL)
 # ---------------------------------------------------------
 virus_names = {
-    1: "COVID‑19 (SARS‑CoV‑2)", 2: "Influenza A (H1N1)", 3: "Influenza A (H3N2)",
-    4: "Influenza B", 5: "SARS‑CoV‑1", 6: "MERS‑CoV", 7: "RSV‑A", 8: "RSV‑B",
+    1: "COVID-19 (SARS-CoV-2)", 2: "Influenza A (H1N1)", 3: "Influenza A (H3N2)",
+    4: "Influenza B", 5: "SARS-CoV-1", 6: "MERS-CoV", 7: "RSV-A", 8: "RSV-B",
     9: "Rhinovirus A", 10: "Rhinovirus B", 11: "Rhinovirus C", 12: "Adenovirus 3",
     13: "Adenovirus 5", 14: "Adenovirus 7", 15: "Parainfluenza 1",
     16: "Parainfluenza 2", 17: "Parainfluenza 3", 18: "Parainfluenza 4",
     19: "Human Metapneumovirus", 20: "Measles virus", 21: "Mumps virus",
-    22: "Rubella virus", 23: "Varicella‑Zoster", 24: "Cytomegalovirus",
-    25: "Epstein‑Barr virus", 26: "Human Bocavirus", 27: "Enterovirus D68",
+    22: "Rubella virus", 23: "Varicella-Zoster", 24: "Cytomegalovirus",
+    25: "Epstein-Barr virus", 26: "Human Bocavirus", 27: "Enterovirus D68",
     28: "Enterovirus A71", 29: "Hantavirus", 30: "Lassa virus",
-    31: "Nipah virus", 32: "Hendra virus", 33: "SARS‑CoV‑2 Omicron",
-    34: "SARS‑CoV‑2 Delta", 35: "SARS‑CoV‑2 Alpha", 36: "SARS‑CoV‑2 Beta",
-    37: "SARS‑CoV‑2 Gamma", 38: "Human Coronavirus 229E",
+    31: "Nipah virus", 32: "Hendra virus", 33: "SARS-CoV-2 Omicron",
+    34: "SARS-CoV-2 Delta", 35: "SARS-CoV-2 Alpha", 36: "SARS-CoV-2 Beta",
+    37: "SARS-CoV-2 Gamma", 38: "Human Coronavirus 229E",
     39: "Human Coronavirus NL63", 40: "Human Coronavirus OC43",
     41: "Human Coronavirus HKU1", 42: "Influenza C", 43: "Influenza D",
     44: "Human Parechovirus", 45: "Human Polyomavirus",
@@ -68,6 +75,10 @@ virus_names = {
     100: "Human Adenovirus 21"
 }
 
+
+# ---------------------------------------------------------
+# VIRUS MASSES (100-VIRUS MODEL)
+# ---------------------------------------------------------
 masses = {
     1: 0.00018, 2: 0.000084, 3: 0.000084, 4: 0.000084, 5: 0.00018,
     6: 0.0002, 7: 0.00007, 8: 0.00009, 9: 0.00003, 10: 0.00003,
@@ -91,13 +102,23 @@ masses = {
     96: 0.00003, 97: 0.00003, 98: 0.00012, 99: 0.00012, 100: 0.00006
 }
 
+
 # ---------------------------------------------------------
 # THRESHOLD FILTER
 # ---------------------------------------------------------
-def apply_threshold_filter(sorted_results: dict[int, float], threshold_hz: float):
+def apply_threshold_filter(
+    sorted_results: dict[int, float],
+    threshold_hz: float
+):
     if threshold_hz <= 0:
         return sorted_results
-    return {k: v for k, v in sorted_results.items() if v >= threshold_hz}
+
+    return {
+        key: value
+        for key, value in sorted_results.items()
+        if value >= threshold_hz
+    }
+
 
 # ---------------------------------------------------------
 # COMPARE V2 vs V6 — ONLINE MODE
@@ -105,61 +126,129 @@ def apply_threshold_filter(sorted_results: dict[int, float], threshold_hz: float
 @router.post("/compare")
 def compare_v2_v6(
     payload: dict,
-    _ = Depends(require_v6_token),
+    _=Depends(require_v6_token),
     db: Session = Depends(get_db)
 ):
+    # -----------------------------------------------------
+    # VALIDATE INPUT FEATURES
+    # -----------------------------------------------------
     features = payload.get("features")
     threshold_hz = payload.get("threshold_hz", 0.0)
 
-    if not features:
-        raise HTTPException(status_code=400, detail="Missing 'features' in payload")
+    if not isinstance(features, list):
+        raise HTTPException(
+            status_code=400,
+            detail="'features' must be a list containing exactly 8 numbers."
+        )
 
-    # -------------------------------
-    # RUN V2 MODEL (using new router)
-    # -------------------------------
+    if len(features) != 8:
+        raise HTTPException(
+            status_code=422,
+            detail="Exactly 8 features are required in the original training order."
+        )
+
+    try:
+        features = [float(value) for value in features]
+        threshold_hz = float(threshold_hz)
+    except (TypeError, ValueError):
+        raise HTTPException(
+            status_code=422,
+            detail="Features and threshold_hz must contain numerical values."
+        )
+
+    if not all(math.isfinite(value) for value in features):
+        raise HTTPException(
+            status_code=422,
+            detail="Features must contain finite numerical values."
+        )
+
+    if not math.isfinite(threshold_hz):
+        raise HTTPException(
+            status_code=422,
+            detail="threshold_hz must be a finite numerical value."
+        )
+
+    # -----------------------------------------------------
+    # RUN V2 MODEL
+    # -----------------------------------------------------
+    v2_request = type(
+        "ClassificationRequest",
+        (),
+        {
+            "features": features,
+            "threshold_hz": threshold_hz
+        }
+    )()
+
     v2_response = classify_v2(
-        type("obj", (object,), {"features": features, "threshold_hz": threshold_hz})
+        v2_request,
+        token=os.getenv("API_TOKEN")
     )
 
-    # -------------------------------
-    # RUN V6 MODEL (using new router)
-    # -------------------------------
+    # -----------------------------------------------------
+    # RUN V6 MODEL
+    # -----------------------------------------------------
+    v6_request = type(
+        "ClassificationRequest",
+        (),
+        {
+            "features": features,
+            "threshold_hz": threshold_hz
+        }
+    )()
+
     v6_response = classify_v6(
-        type("obj", (object,), {"features": features, "threshold_hz": threshold_hz})
+        v6_request,
+        token=os.getenv("API_TOKEN")
     )
 
-    # -------------------------------
-    # BUILD RESPONSE
-    # -------------------------------
+    # -----------------------------------------------------
+    # VALIDATE MODEL RESPONSE
+    # -----------------------------------------------------
+    v2_probabilities = v2_response.get("virus_probabilities", {})
+    v6_probabilities = v6_response.get("virus_probabilities", {})
+
+    v2_top_id = int(v2_response["top_prediction"])
+    v6_top_id = int(v6_response["top_prediction"])
+
+    if v2_top_id not in virus_names or v6_top_id not in virus_names:
+        raise HTTPException(
+            status_code=500,
+            detail="A model returned an unknown virus ID."
+        )
+
+    # -----------------------------------------------------
+    # BUILD COMPARISON RESPONSE
+    # -----------------------------------------------------
     return {
         "status": "success",
         "threshold_hz": threshold_hz,
 
         "v2": {
-            "top_virus": virus_names[v2_response["top_prediction"]],
-            "top_probability": v2_response["virus_probabilities"][v2_response["top_prediction"]],
+            "top_virus": virus_names[v2_top_id],
+            "top_probability": v2_probabilities[v2_top_id],
             "results": [
                 {
-                    "virus_id": k,
-                    "virus_name": virus_names[k],
-                    "mass": masses[k],
-                    "probability": v
+                    "virus_id": int(key),
+                    "virus_name": virus_names[int(key)],
+                    "mass": masses[int(key)],
+                    "probability": float(value)
                 }
-                for k, v in v2_response["virus_probabilities"].items()
+                for key, value in v2_probabilities.items()
             ]
         },
 
         "v6": {
-            "top_virus": virus_names[v6_response["top_prediction"]],
-            "top_probability": v6_response["virus_probabilities"][v6_response["top_prediction"]],
+            "top_virus": virus_names[v6_top_id],
+            "top_probability": v6_probabilities[v6_top_id],
             "results": [
                 {
-                    "virus_id": k,
-                    "virus_name": virus_names[k],
-                    "mass": masses[k],
-                    "probability": v
+                    "virus_id": int(key),
+                    "virus_name": virus_names[int(key)],
+                    "mass": masses[int(key)],
+                    "probability": float(value)
                 }
-                for k, v in v6_response["virus_probabilities"].items()
+                for key, value in v6_probabilities.items()
             ]
         }
     }

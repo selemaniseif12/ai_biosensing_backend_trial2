@@ -65,3 +65,46 @@ Desktop.ini
 # Logs
 # ==========================================
 *.log
+# Phase 1 deployment exclusions
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Development environments
+venv/
+.venv/
+env/
+.venv_*/
+venv_*/
+
+# Machine learning artifacts
+*.pkl
+*.joblib
+*.npy
+*.npz
+
+# Research and recovery directories
+recovered_models/
+recovery_backups/
+new_training_results/
+datasets/
+training_results/
+
+# Temporary recovery files
+*_recovery.txt
+*_inspection.txt
+*_section.txt
+*.diff
+*.log
+
+# Local deployment backups
+*.before_phase1_cleanup
+
+# Development and research snapshots
+requirements_current_environment.txt
+simulate_route_search.txt
+train_100_virus_models.txt
+v2_missing_code.txt
+
+# Router recovery backups
+*.backup_before_*

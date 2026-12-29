@@ -9,3 +9,39 @@ venv/
 .idea/
 .vscode/
 tests/
+
+# Phase 1 deployment exclusions
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Development environments
+venv/
+.venv/
+env/
+.venv_*/
+venv_*/
+
+# Environment secrets
+.env
+.env.*
+!.env.example
+
+# Machine learning artifacts
+*.pkl
+*.joblib
+*.npy
+*.npz
+
+# Research and recovery directories
+recovered_models/
+recovery_backups/
+new_training_results/
+datasets/
+training_results/
+
+# Temporary files
+*.diff
+*.log
+*_recovery.txt
+*_inspection.txt
